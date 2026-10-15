@@ -2,25 +2,31 @@ import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 from dash import Dash, dcc, html, Input, Output, State, ctx, no_update
- 
+
 
 df = pd.read_csv("steam_clean.csv", parse_dates=["Release_Date"])
 TOTAL = len(df)
- 
+
+# list of all the genres in the cleaned dataset, in order of increasing frequency (for bar chart y-axis)
 GENRES = ["Action", "Adventure", "RPG", "Indie", "Casual", "Simulation", "Other"]
 
+# list of all the colours used for the genres in the cleaned dataset, in the same order as GENRES
 GENRE_COLOR = {
     "Action": "#CC671B", "Adventure": "#4055AE", "RPG": "#6A2A0B", "Indie": "#603777",
     "Casual": "#AB6437", "Simulation": "#7089F0", "Other": "#696969",
 }
 
+# list of all the shapes used for the genres in the cleaned dataset, in the same order as GENRES
 GENRE_SYMBOL = {
     "Action": "circle", "Adventure": "square", "RPG": "diamond", "Indie": "triangle-up",
     "Casual": "triangle-down", "Simulation": "pentagon", "Other": "hexagon",
 }
+# default colours for the context and year bar charts
 CONTEXT_GRAY = "#CFCFCF"   
 YEAR_COLOR = "#355C7D"     
- 
+
+# Per the Dash documentation, the app layout must be defined at the top level of the script, not inside a function or callback. 
+# This is because Dash needs to know the layout of the app before it can start serving requests. If you define the layout inside a function or callback, it will not be available when the app starts, and you will get an error.
 _last = int(df["Release_Year"].max())
 def _bucket(y):
     return "\u22642015" if y <= 2015 else (f"{y}*" if y == _last else str(y))
@@ -28,17 +34,17 @@ BUCKETS = ["\u22642015"] + [(f"{y}*" if y == _last else str(y)) for y in range(2
 df["Year_Bucket"] = df["Release_Year"].map(_bucket)
 
 BUCKET_X = list(range(len(BUCKETS)))
-MIN_N = 3   
+MIN_N = 3   #average from fewer than 3 games are hidden.
 METRICS = { 
     "score": ("Average positive reviews (%)", "Review_Score_Pct", lambda v: f"{v:.1f}%"),
     "price": ("Average price (USD)", "Price_USD", lambda v: f"${v:.2f}"),
     "count": ("Number of games", None, lambda v: f"{int(v)}"),
-}
+} # Key = metric name, Value = (label, column name, formatting function)
  
 genre_order = (df["Genre"].value_counts().reindex(GENRES).fillna(0)
-               .sort_values(ascending=True).index.tolist())   
+               .sort_values(ascending=True).index.tolist())   # Order of genres for consistent plotting
 years = list(range(int(df["Release_Year"].min()), int(df["Release_Year"].max()) + 1))
-SCORE_MIN = max(0, int(df["Review_Score_Pct"].min()) - 3)
+SCORE_MIN = max(0, int(df["Review_Score_Pct"].min()) - 3) # Minimum score for consistent plotting
  
 
 TREND_MARKER_SIZE = 10   
@@ -47,13 +53,13 @@ AVG_MIN_SIZE = 18
  
 FONT = dict(family="Inter, Segoe UI, Helvetica, Arial, sans-serif", size=12, color="#2b2b2b")
  
- 
+#  functions to extract selected values from the selection data returned by Dash callbacks
 def _sel_values(sel, key):
     if not sel or not sel.get("points"):
         return None
     return {p[key] for p in sel["points"] if key in p}
  
- 
+#  functions to extract selected genre-year pairs from the selection data returned by Dash callbacks
 def _sel_pairs(sel):
     if not sel or not sel.get("points"):
         return None
@@ -61,7 +67,7 @@ def _sel_pairs(sel):
              if p.get("customdata") and len(p["customdata"]) == 2 and p["customdata"][0] in GENRES}
     return pairs or None
  
- 
+#  functions to extract selected genres from the selection data returned by Dash callbacks
 def _sel_genres(sel):
     if not sel or not sel.get("points"):
         return None
@@ -69,10 +75,12 @@ def _sel_genres(sel):
           if p.get("customdata") and len(p["customdata"]) == 1 and p["customdata"][0] in GENRES}
     return gs or None
  
- 
+#  functions to compute the masks for the selected data based on the current filters and selections
 def compute_masks(sale, query, sc_sel, ge_sel, yr_sel, mode="time"):
     ctrl = pd.Series(True, index=df.index)
     sale = sale or []
+    # The sale filter is a list of strings that can contain "sale" and/or "full". If both are present, we keep all games. 
+    # If only "sale" is present, we keep only games that are on sale. If only "full" is present, we keep only games that are not on sale. If neither is present, we keep no games.
     if "sale" in sale and "full" not in sale:
         ctrl &= df["On_Sale"]
     elif "full" in sale and "sale" not in sale:
@@ -81,7 +89,8 @@ def compute_masks(sale, query, sc_sel, ge_sel, yr_sel, mode="time"):
         ctrl &= False
     if query and query.strip():
         ctrl &= df["Name"].str.contains(query.strip(), case=False, regex=False, na=False)
- 
+
+    # The active mask is a copy of the control mask, which is then further filtered based on the selected genres and years.
     active = ctrl.copy()
     genres = _sel_values(ge_sel, "y")      
     yrs = _sel_values(yr_sel, "x")
@@ -100,7 +109,7 @@ def compute_masks(sale, query, sc_sel, ge_sel, yr_sel, mode="time"):
         active &= df["Release_Year"].isin({int(y) for y in yrs})
     return ctrl, active
  
- 
+#  functions to compute the average price and review score for each genre in the active mask
 def _line_points(mask, genre, metric):
     d = df[mask & (df["Genre"] == genre)]
     col = METRICS[metric][1]
@@ -110,10 +119,11 @@ def _line_points(mask, genre, metric):
     y = d.groupby("Year_Bucket")[col].mean().reindex(BUCKETS)
     return y.where(n >= MIN_N), n
  
- 
+#  functions to create the trend figure for the scatter plot
 def trend_fig(ctrl, active, rev, metric):
     label, _, fmt = METRICS[metric]
     fig = go.Figure()
+    # Add a light gray line for each genre in the control mask, to show the overall trend for that genre.
     for g in GENRES:   
         if (ctrl & (df["Genre"] == g)).sum() != (active & (df["Genre"] == g)).sum():
             y, _n = _line_points(ctrl, g, metric)
@@ -130,7 +140,7 @@ def trend_fig(ctrl, active, rev, metric):
             marker=dict(symbol=GENRE_SYMBOL[g], size=TREND_MARKER_SIZE, color=GENRE_COLOR[g],
                         line=dict(width=0)),
         ))
-    
+    # Add annotations for the last point of each genre line, to show the genre name and value.
     ends, all_y = [], []
     for g in GENRES:
         yv, _n = _line_points(active, g, metric)
@@ -138,6 +148,7 @@ def trend_fig(ctrl, active, rev, metric):
         all_y += [float(v) for v in valid]
         if len(valid):
             ends.append([g, BUCKETS.index(valid.index[-1]), float(valid.iloc[-1])])
+    # If there are any ends, sort them by y-value and adjust the y-values to avoid overlap. Then add annotations for each end point.
     if ends:
         span = (max(all_y) - min(all_y)) or 1.0
         gap = 0.06 * span
@@ -164,12 +175,12 @@ def trend_fig(ctrl, active, rev, metric):
         yaxis=dict(title=label, gridcolor="#eee", zeroline=False, range=yrange, fixedrange=True),
         showlegend=False,
     )
-    
+    # Update the traces to show the selected points with full opacity and the unselected points with reduced opacity. This makes it easier to see which points are selected and which are not.
     fig.update_traces(selected=dict(marker=dict(opacity=1)), unselected=dict(marker=dict(opacity=1)),
                       selector=dict(mode="lines+markers"))
     return fig
  
- 
+# functions to create the average figure for the scatter plot 
 def avg_fig(ctrl, active, rev):
     fig = go.Figure()
     stats = {}
@@ -196,6 +207,9 @@ def avg_fig(ctrl, active, rev):
                         sizeref=sizeref, sizemin=AVG_MIN_SIZE, opacity=0.95,
                         line=dict(width=0)),
         ))
+    # If there are no stats, we set the x and y ranges to default values. 
+    # Otherwise, we compute the x and y ranges based on the min and max values of the average price and review score for each genre. 
+    # We also add some padding to the ranges to make sure that the points are not too close to the edges of the plot.
     if not stats:
         xr, yr = [-2, 74], [SCORE_MIN, 102]
     else:
@@ -218,11 +232,11 @@ def avg_fig(ctrl, active, rev):
     fig.update_traces(selected=dict(marker=dict(opacity=1)), unselected=dict(marker=dict(opacity=0.35)))
     return fig
  
- 
+# functions to create the scatter plot figure based on the current mode and metric 
 def scatter_fig(ctrl, active, rev, mode="time", metric="score"):
     return trend_fig(ctrl, active, rev, metric) if mode == "time" else avg_fig(ctrl, active, rev)
  
- 
+# functions to create the genre bar chart figure based on the current control and active masks 
 def genre_fig(ctrl, active, rev):
     all_c = df[ctrl].groupby("Genre").size().reindex(genre_order).fillna(0)
     act_c = df[active].groupby("Genre").size().reindex(genre_order).fillna(0)
@@ -242,7 +256,7 @@ def genre_fig(ctrl, active, rev):
     fig.update_traces(selected=dict(marker=dict(opacity=1)), unselected=dict(marker=dict(opacity=1)))
     return fig
  
- 
+# functions to create the year bar chart figure based on the current control and active masks
 def year_fig(ctrl, active, rev):
     all_c = df[ctrl].groupby("Release_Year").size().reindex(years).fillna(0)
     act_c = df[active].groupby("Release_Year").size().reindex(years).fillna(0)
@@ -262,7 +276,7 @@ def year_fig(ctrl, active, rev):
     fig.update_traces(selected=dict(marker=dict(opacity=1)), unselected=dict(marker=dict(opacity=1)))
     return fig
  
- 
+# functions to compute the leading and lagging genres for a given metric and active mask
 def _leaders(active, col):
     g = (df[active].groupby(["Year_Bucket", "Genre"])
          .agg(n=(col, "size"), v=(col, "mean")).reset_index())
@@ -278,11 +292,12 @@ def _leaders(active, col):
     lead, lag = pd.Series(tops).value_counts(), pd.Series(bots).value_counts()
     return lead.index[0], int(lead.iloc[0]), lag.index[0], int(lag.iloc[0]), m
  
- 
+#  functions to generate insights based on the current mode, metric, and active mask
 def hero_insight(mode, metric, active):
     d = df[active]
     if d.empty:
         return "No games match the current filters", ""
+    # If the mode is "time", we compute the year with the most releases and the leading and lagging genres for the given metric. If the mode is "avg", we compute the correlation between price and review score across genres.
     if mode == "time":
         if metric == "count":
             yc = d["Release_Year"].value_counts()
@@ -299,6 +314,7 @@ def hero_insight(mode, metric, active):
         return f"{lead} is the priciest genre in {k} of {m} year groups; {lag} is the cheapest in {kk}", ""
     g = d.groupby("Genre").agg(n=("AppID", "size"), p=("Price_USD", "mean"), s=("Review_Score_Pct", "mean"))
     g = g[g["n"] >= 10]
+    # If there are fewer than 4 genres with at least 10 games, we return a generic insight. Otherwise, we compute the correlation between price and review score across genres and return an insight based on the correlation value.
     if len(g) < 4:
         return "Price vs. review score: genre averages", ""
     r = float(np.corrcoef(g["p"], g["s"])[0, 1])
@@ -309,7 +325,7 @@ def hero_insight(mode, metric, active):
         return "Pricier genres tend to earn higher review scores", note
     return "Across genres, price and review score are only weakly related", note
  
- 
+# functions to generate insights based on the current active mask 
 def genre_insight(active):
     d = df[active]
     if d.empty:
@@ -317,7 +333,7 @@ def genre_insight(active):
     vc = d["Genre"].value_counts()
     return f"{vc.index[0]} makes up {vc.iloc[0] / len(d) * 100:.0f}% of the games in view"
  
- 
+# functions to generate insights based on the current active mask 
 def year_insight(active):
     d = df[active]
     if d.empty:
@@ -325,15 +341,17 @@ def year_insight(active):
     share = (d["Release_Year"] >= _last - 2).mean() * 100
     return f"{share:.0f}% of the games in view were released in {_last - 2} or later"
  
- 
+# functions to create a card component with a title, subtitle, and optional children components
 def card(title, subtitle, *children, cls="", title_id=None):
     return html.Div([html.Div([html.H3(title, id=title_id), html.P(subtitle, className="sub")], className="card-head"),
                      *children], className=f"card {cls}")
  
- 
+# functions to create a Dash app with a layout and callbacks for interactivity
 app = Dash(__name__, title="Steam Top Sellers Explorer")
 server = app.server
- 
+# The app layout is defined as a Div containing a header, a main section with filters and visualizations, and a footer. 
+# The header contains the title of the app and a count of the number of games in view. 
+
 app.layout = html.Div([
     html.Header([
         html.Div([
@@ -346,7 +364,7 @@ app.layout = html.Div([
     html.Div([
         html.Div([
             html.H3("Filters"),
-            html.Label("Search by name"),
+            html.Label("Search by name"), # The main section contains a sidebar with filters for searching by name and sale status, a hero section with a scatter plot and radio buttons for selecting the mode and metric, and side views with bar charts for genres and release years. 
             dcc.Input(id="query", type="text", placeholder="e.g. Elden", debounce=False,
                       className="text-input"),
             html.Label("Sale status"),
@@ -381,13 +399,9 @@ app.layout = html.Div([
         ], className="side-views"),
     ], className="main"),
  
-    html.Footer("Data: Steam Storefront API, store-page scraping and SteamSpy (March 2026 snapshot). "
-                "Top sellers only, so results do not generalise to all of Steam. "
-                "Games with zero reviews or no review score were removed (see clean_steam.py).",
-                className="footer"),
 ])
  
-
+# The app callback updates the scatter plot, genre bar chart, year bar chart, count of games in view, hero title and subtitle, genre title, and year title based on the selected data from the scatter plot, genre bar chart, year bar chart, sale status filter, search query, reset button clicks, mode selection, and metric selection.
 @app.callback(
     Output("scatter", "figure"), Output("genre", "figure"), Output("year", "figure"),
     Output("count", "children"), Output("hero-title", "children"), Output("hero-sub", "children"),
@@ -396,6 +410,8 @@ app.layout = html.Div([
     Input("sale", "value"), Input("query", "value"),
     Input("reset", "n_clicks"), Input("mode", "value"), Input("metric", "value"),
 )
+# The update function computes the control and active masks based on the current filters and selections, and then generates the scatter plot, genre bar chart, year bar chart, count of games in view, hero title and subtitle, genre title, and year title based on the computed masks. 
+# It also returns the number of active and control games in view, and generates insights based on the current mode, metric, and active mask.
 def update(sc_sel, ge_sel, yr_sel, sale, query, n_reset, mode, metric):
     ctrl, active = compute_masks(sale, query, sc_sel, ge_sel, yr_sel, mode)
     rev = f"r{n_reset}-{mode}-{metric}"   
@@ -414,12 +430,13 @@ def update(sc_sel, ge_sel, yr_sel, sale, query, n_reset, mode, metric):
             year_fig(ctrl, active, rev), label, title, sub,
             genre_insight(active), year_insight(active))
  
- 
+#  The toggle_metric function is a callback that updates the style of the metric-wrap div based on the selected mode. 
+# If the mode is "time", the metric-wrap div is displayed; otherwise, it is hidden.
 @app.callback(Output("metric-wrap", "style"), Input("mode", "value"))
 def toggle_metric(mode):
     return {} if mode == "time" else {"display": "none"}
  
- 
+# The reset function is a callback that resets the selected data for the scatter plot, genre bar chart, year bar chart, sale status filter, and search query when the reset button is clicked or when the mode is changed. 
 @app.callback(
     Output("scatter", "selectedData"), Output("genre", "selectedData"), Output("year", "selectedData"),
     Output("sale", "value"), Output("query", "value"),
