@@ -10,8 +10,8 @@ TOTAL = len(df)
 GENRES = ["Action", "Adventure", "RPG", "Indie", "Casual", "Simulation", "Other"]
 
 GENRE_COLOR = {
-    "Action": "#D55E00", "Adventure": "#0072B2", "RPG": "#009E73", "Indie": "#CC79A7",
-    "Casual": "#E69F00", "Simulation": "#56B4E9", "Other": "#4D4D4D",
+    "Action": "#CC671B", "Adventure": "#4055AE", "RPG": "#6A2A0B", "Indie": "#603777",
+    "Casual": "#AB6437", "Simulation": "#7089F0", "Other": "#696969",
 }
 
 GENRE_SYMBOL = {
@@ -102,7 +102,6 @@ def compute_masks(sale, query, sc_sel, ge_sel, yr_sel, mode="time"):
  
  
 def _line_points(mask, genre, metric):
-    """Per-year-bucket value and game count for one genre. Averages need >= MIN_N games."""
     d = df[mask & (df["Genre"] == genre)]
     col = METRICS[metric][1]
     n = d.groupby("Year_Bucket").size().reindex(BUCKETS).fillna(0)
@@ -113,7 +112,6 @@ def _line_points(mask, genre, metric):
  
  
 def trend_fig(ctrl, active, rev, metric):
-    """One line per genre across release years (genre colour + genre shape)."""
     label, _, fmt = METRICS[metric]
     fig = go.Figure()
     for g in GENRES:   
@@ -340,9 +338,7 @@ app.layout = html.Div([
     html.Header([
         html.Div([
             html.H1("Steam Top Sellers: how do genres compare on reviews, price and release year?"),
-            html.P("Top 1,000 best-selling & most-played Steam games, scraped March 2026. "
-                   "Drag a box on any chart to highlight those games in all three views.",
-                   className="tagline"),
+            
         ]),
         html.Div(id="count", className="count"),
     ], className="header"),
@@ -405,9 +401,9 @@ def update(sc_sel, ge_sel, yr_sel, sale, query, n_reset, mode, metric):
     rev = f"r{n_reset}-{mode}-{metric}"   
     n_act = int(active.sum())
     n_ctrl = int(ctrl.sum())
-    label = [html.Span(f"{n_act:,}", className="big"), f" of {TOTAL:,} games highlighted"]
+    label = [html.Span(f"{n_act:,}", className="big"), f" of {TOTAL:,} games "]
     if n_ctrl != TOTAL:
-        label.append(html.Span(f"  ({n_ctrl:,} match filters)", className="muted"))
+        label.append(html.Span(f"  ({n_ctrl:,} match found)", className="muted"))
     title, note = hero_insight(mode, metric, active)
     if mode == "time":
         sub = (f"{METRICS[metric][0]} by release year, one line per genre. Averages from fewer than "
