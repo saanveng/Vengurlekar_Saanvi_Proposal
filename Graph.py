@@ -44,7 +44,7 @@ METRICS = {
     "share": ("Share of games in view released that year (%)", None, lambda v: f"{v:.1f}%"),
 }
 
-# 
+# the order of genres in the bar chart is by count in the current filter, but always sorted consistently (Action first, Other last) when counts are equal 
 genre_order = (df["Genre"].value_counts().reindex(GENRES).fillna(0)
                .sort_values(ascending=True).index.tolist())
 years = list(range(int(df["Release_Year"].min()), int(df["Release_Year"].max()) + 1))
@@ -59,26 +59,29 @@ GRAPH_CONFIG = {"displayModeBar": True, "displaylogo": False, "modeBarButtons": 
                 "toImageButtonOptions": {"format": "png", "scale": 2, "filename": "steam_genre_view"}}
 NO_BAR = {"displayModeBar": False}
  
- 
+# helper functions to extract values from the selection data, and compute the masks for the current filter and the highlighted games 
 def _sel_values(sel, key):
     if not sel or not sel.get("points"):
         return None
     return {p[key] for p in sel["points"] if key in p}
- 
+
+# helper functions to extract the selected genre-year pairs or genres from the scatter selection data
 def _sel_pairs(sel):
     if not sel or not sel.get("points"):
         return None
     pairs = {tuple(p["customdata"][:2]) for p in sel["points"]
              if p.get("customdata") and len(p["customdata"]) == 2 and p["customdata"][0] in GENRES}
     return pairs or None
- 
+
+# helper function to extract the selected genres from the scatter selection data
 def _sel_genres(sel):
     if not sel or not sel.get("points"):
         return None
     gs = {p["customdata"][0] for p in sel["points"]
           if p.get("customdata") and len(p["customdata"]) == 1 and p["customdata"][0] in GENRES}
     return gs or None
- 
+
+# compute the masks for the current filter (ctrl) and the highlighted games (active) based on the sale status, scatter selection, genre selection, year selection, mode, and shown genres
 def compute_masks(sale, sc_sel, ge_sel, yr_sel, mode="time", shown=None):
     ctrl = pd.Series(True, index=df.index)
     if shown is not None:
@@ -107,7 +110,8 @@ def compute_masks(sale, sc_sel, ge_sel, yr_sel, mode="time", shown=None):
     if yrs is not None:
         active &= df["Release_Year"].isin({int(y) for y in yrs})
     return ctrl, active
- 
+
+# helper function to compute the y-values and counts for a given genre and metric, based on the current filter (mask)
 def _line_points(mask, genre, metric):
     d = df[mask & (df["Genre"] == genre)]
     col = METRICS[metric][1]
@@ -119,7 +123,10 @@ def _line_points(mask, genre, metric):
     return y.where(n >= MIN_N), n
  
  
- 
+# the main chart is a line chart of the selected metric over time, with one line per genre. 
+# The lines for genres that are not in the current filter are shown in light gray, and the lines for genres that are in the current filter are shown in their assigned color. 
+# The last year is shaded to indicate that it is a partial year (Jan-Mar only). 
+# The y-axis range is adjusted based on the data, and direct labels are added at the end of each line to show the genre and value.
 def trend_fig(ctrl, active, rev, metric):
     label, _, fmt = METRICS[metric]
     fig = go.Figure()
@@ -182,7 +189,7 @@ def trend_fig(ctrl, active, rev, metric):
                       selector=dict(mode="lines+markers"))
     return fig
  
- 
+# The second chart is a scatter plot of the average price vs. average review score for each genre, with the size of the marker proportional to the number of games in that genre.
 def avg_fig(ctrl, active, rev):
     fig = go.Figure()
     stats = {}
@@ -230,10 +237,13 @@ def avg_fig(ctrl, active, rev):
     )
     fig.update_traces(selected=dict(marker=dict(opacity=1)), unselected=dict(marker=dict(opacity=0.35)))
     return fig
- 
+
+# The scatter_fig function returns either the trend_fig or avg_fig based on the mode parameter. 
+# If mode is "time", it returns the trend_fig; otherwise, it returns the avg_fig.
 def scatter_fig(ctrl, active, rev, mode="time", metric="score"):
     return trend_fig(ctrl, active, rev, metric) if mode == "time" else avg_fig(ctrl, active, rev)
- 
+
+# The genre_fig function creates a horizontal bar chart showing the number of games in each genre for the current filter (ctrl) and the highlighted games (active). 
 def genre_fig(ctrl, active, rev):
     all_c = df[ctrl].groupby("Genre").size().reindex(genre_order).fillna(0)
     act_c = df[active].groupby("Genre").size().reindex(genre_order).fillna(0)
@@ -254,7 +264,8 @@ def genre_fig(ctrl, active, rev):
     )
     fig.update_traces(selected=dict(marker=dict(opacity=1)), unselected=dict(marker=dict(opacity=1)))
     return fig
- 
+
+# The year_fig function creates a bar chart showing the number of games released in each year for the current filter (ctrl) and the highlighted games (active).
 def year_fig(ctrl, active, rev):
     all_c = df[ctrl].groupby("Release_Year").size().reindex(years).fillna(0)
     act_c = df[active].groupby("Release_Year").size().reindex(years).fillna(0)
@@ -274,7 +285,7 @@ def year_fig(ctrl, active, rev):
     fig.update_traces(selected=dict(marker=dict(opacity=1)), unselected=dict(marker=dict(opacity=1)))
     return fig
  
- 
+# The _leaders function computes the leading and lagging genres for a given metric (either review score or price) across year buckets. 
 def _leaders(active, col):
     g = (df[active].groupby(["Year_Bucket", "Genre"])
          .agg(n=(col, "size"), v=(col, "mean")).reset_index())
@@ -289,7 +300,8 @@ def _leaders(active, col):
         return None
     lead, lag = pd.Series(tops).value_counts(), pd.Series(bots).value_counts()
     return lead.index[0], int(lead.iloc[0]), lag.index[0], int(lag.iloc[0]), m
- 
+
+# The hero_insight function generates a summary insight based on the current filter (active) and the selected mode and metric.
 def hero_insight(mode, metric, active):
     d = df[active]
     if d.empty:
@@ -321,7 +333,9 @@ def hero_insight(mode, metric, active):
     if r >= 0.3:
         return "Pricier genres tend to earn higher review scores", note
     return "Across genres, price and review score are only weakly related", note
- 
+
+# The rq_answers function generates answers to the research questions based on the current filter (active). 
+# It computes correlations, mean scores, and changes within genres, and returns a list of HTML elements containing the answers.
 def rq_answers(active):
     d = df[active]
     if len(d) < 30:
@@ -361,14 +375,16 @@ def rq_answers(active):
     return [html.Div([html.H4(f"{k}: {q}"), html.P(a)], className="rq-item") for k, q, a in qs] + [
         html.P("Data = current Steam top sellers, not every release: older games here are survivors, "
                "and recent counts reflect the list, not release volume. Correlations are descriptive.", className="sub")]
- 
+
+# The genre_insight function generates an insight about the most common genre in the current filter (active) and its share of the total games in view. 
 def genre_insight(active):
     d = df[active]
     if d.empty:
         return "No games in view"
     vc = d["Genre"].value_counts()
     return f"{vc.index[0]} makes up {vc.iloc[0] / len(d) * 100:.0f}% of the games in view"
- 
+
+# The year_insight function generates an insight about the share of games in the current filter (active) that were released in the last two years. 
 def year_insight(active):
     d = df[active]
     if d.empty:
@@ -377,7 +393,7 @@ def year_insight(active):
     return f"{share:.0f}% of the games in view were released in {_last - 2} or later"
  
  
-# Week 6: tabular alternative to every chart (screen readers, keyboard, print, "no hover-only info")
+# tabular alternative to every chart (screen readers, keyboard, print, "no hover-only info")
 def table_df(mode, metric, active):
     if mode == "time":
         t = pd.DataFrame({g: _line_points(active, g, metric)[0] for g in GENRES}).T
@@ -394,7 +410,9 @@ def table_df(mode, metric, active):
                          "Median positive reviews (%)": round(d["Review_Score_Pct"].median(), 1)})
     return pd.DataFrame(rows, columns=["Genre", "Games", "Avg price (USD)", "Median price (USD)",
                                        "Avg positive reviews (%)", "Median positive reviews (%)"])
- 
+
+# The html_table function generates an HTML table from a DataFrame, formatting the values based on the selected metric and mode. 
+# It also includes a caption that describes the content of the table. 
 def html_table(t, mode, metric):
     fmt = METRICS[metric][2]
     def cell(c, v):
@@ -409,18 +427,23 @@ def html_table(t, mode, metric):
         html.Tbody([html.Tr([html.Th(r[c], scope="row") if c == "Genre" else html.Td(cell(c, r[c]))
                              for c in t.columns]) for _, r in t.iterrows()]),
     ], className="data-table")
- 
+
+# The card function generates a card-like HTML structure with a title, subtitle, and optional child elements. 
 def card(title, subtitle, *children, cls="", title_id=None):
     return html.Div([html.Div([html.H3(title, id=title_id), html.P(subtitle, className="sub")], className="card-head"),
                      *children], className=f"card {cls}")
- 
+
+# The kpi function generates a key performance indicator (KPI) display with a value and a label. 
 def kpi(id_, label):
     return html.Div([html.Span(id=id_, className="kpi-val"), html.Span(label, className="kpi-lab")], className="kpi")
  
  
 app = Dash(__name__, title="Steam Top Sellers Explorer")
 server = app.server
- 
+
+# The layout of the Dash application is defined using HTML and Dash components. 
+# It includes a header, KPI displays, research question panel, filters, main chart area, side views for genre and year charts, and a data table section. 
+# The layout is structured to provide an interactive dashboard for exploring Steam top sellers based on genres, reviews, price, and release year. 
 app.layout = html.Div([
     html.Header([
         html.Div([html.H1("Steam Top Sellers: how do genres compare on reviews, price and release year?")]),
