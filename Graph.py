@@ -2,15 +2,15 @@ import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 from dash import Dash, dcc, html, Input, Output, State, ctx, no_update
- 
+
 df = pd.read_csv("steam_clean.csv", parse_dates=["Release_Date"])
 # clean.py keeps Strategy as its own genre (only 25 games), but the dashboard has 7 slots (Miller's Law)
 df["Genre"] = df["Genre"].replace({"Strategy": "Other"})
 TOTAL = len(df)
- 
+
 GENRES = ["Action", "Adventure", "RPG", "Indie", "Casual", "Simulation", "Other"]
- 
-# color, symbol and dash for each genre, used in all charts
+
+# color, symbol and dash for each genre, used in all charts and in the legend
 GENRE_COLOR = {
     "Action": "#D55E00", "Adventure": "#0072B2", "RPG": "#9B3F7A", "Indie": "#007A5A",
     "Casual": "#B07A00", "Simulation": "#3A9BD5", "Other": "#595959",
@@ -23,6 +23,9 @@ GENRE_DASH = {
     "Action": "solid", "Adventure": "dash", "RPG": "dot", "Indie": "dashdot",
     "Casual": "longdash", "Simulation": "longdashdot", "Other": "solid",
 }
+# text glyph for each marker symbol, so the genre filter pills double as a legend
+GLYPH = {"circle": "\u25CF", "square": "\u25A0", "diamond": "\u25C6", "triangle-up": "\u25B2",
+         "triangle-down": "\u25BC", "pentagon": "\u2B1F", "hexagon": "\u2B22"}
 CONTEXT_GRAY = "#CFCFCF"
 YEAR_COLOR = "#355C7D"
 
@@ -35,7 +38,6 @@ df["Year_Bucket"] = df["Release_Year"].map(_bucket)
 ERAS = ["\u22642015", "2016\u20132020", f"2021\u2013{_last}*"]
 df["Era"] = pd.cut(df["Release_Year"], [0, 2015, 2020, 9999], labels=ERAS)
 
-# BUCKET_X is the x-axis for the trend chart, MIN_N is the minimum number of games to compute an average, and METRICS defines the three measures available in the dashboard
 BUCKET_X = list(range(len(BUCKETS)))
 MIN_N = 3
 METRICS = {
@@ -44,28 +46,36 @@ METRICS = {
     "share": ("Share of games in view released that year (%)", None, lambda v: f"{v:.1f}%"),
 }
 
-# the order of genres in the bar chart is by count in the current filter, but always sorted consistently (Action first, Other last) when counts are equal 
 genre_order = (df["Genre"].value_counts().reindex(GENRES).fillna(0)
                .sort_values(ascending=True).index.tolist())
 years = list(range(int(df["Release_Year"].min()), int(df["Release_Year"].max()) + 1))
 SCORE_MIN = max(0, int(df["Review_Score_Pct"].min()) - 3)
- 
+
 TREND_MARKER_SIZE = 10
-AVG_MAX_SIZE = 56
-AVG_MIN_SIZE = 18
- 
+AVG_MAX_SIZE = 50
+AVG_MIN_SIZE = 16
+
+# chart sizes (px): main chart is smaller than before (was 560) so the page needs less scrolling
+HERO_H = 430
+MINI_H = 270
+
 FONT = dict(family="Inter, Segoe UI, Helvetica, Arial, sans-serif", size=13, color="#2b2b2b")
 GRAPH_CONFIG = {"displayModeBar": True, "displaylogo": False, "modeBarButtons": [["toImage"]],
+                "responsive": True,
                 "toImageButtonOptions": {"format": "png", "scale": 2, "filename": "steam_genre_view"}}
-NO_BAR = {"displayModeBar": False}
- 
-# helper functions to extract values from the selection data, and compute the masks for the current filter and the highlighted games 
+NO_BAR = {"displayModeBar": False, "responsive": True}
+
+# one legend entry per genre: same color, marker and line style as the chart
+LEGEND = dict(orientation="h", yanchor="bottom", y=1.01, xanchor="left", x=0,
+              itemsizing="constant", itemclick=False, itemdoubleclick=False,
+              font=dict(size=12), bgcolor="rgba(255,255,255,0)")
+
+
 def _sel_values(sel, key):
     if not sel or not sel.get("points"):
         return None
     return {p[key] for p in sel["points"] if key in p}
 
-# helper functions to extract the selected genre-year pairs or genres from the scatter selection data
 def _sel_pairs(sel):
     if not sel or not sel.get("points"):
         return None
@@ -73,7 +83,6 @@ def _sel_pairs(sel):
              if p.get("customdata") and len(p["customdata"]) == 2 and p["customdata"][0] in GENRES}
     return pairs or None
 
-# helper function to extract the selected genres from the scatter selection data
 def _sel_genres(sel):
     if not sel or not sel.get("points"):
         return None
@@ -81,7 +90,7 @@ def _sel_genres(sel):
           if p.get("customdata") and len(p["customdata"]) == 1 and p["customdata"][0] in GENRES}
     return gs or None
 
-# compute the masks for the current filter (ctrl) and the highlighted games (active) based on the sale status, scatter selection, genre selection, year selection, mode, and shown genres
+# ctrl = games passing the filters; active = games also highlighted by chart selections
 def compute_masks(sale, sc_sel, ge_sel, yr_sel, mode="time", shown=None):
     ctrl = pd.Series(True, index=df.index)
     if shown is not None:
@@ -111,7 +120,6 @@ def compute_masks(sale, sc_sel, ge_sel, yr_sel, mode="time", shown=None):
         active &= df["Release_Year"].isin({int(y) for y in yrs})
     return ctrl, active
 
-# helper function to compute the y-values and counts for a given genre and metric, based on the current filter (mask)
 def _line_points(mask, genre, metric):
     d = df[mask & (df["Genre"] == genre)]
     col = METRICS[metric][1]
@@ -121,16 +129,13 @@ def _line_points(mask, genre, metric):
         return (n / tot * 100).where(tot >= 10), n
     y = d.groupby("Year_Bucket")[col].mean().reindex(BUCKETS)
     return y.where(n >= MIN_N), n
- 
- 
-# the main chart is a line chart of the selected metric over time, with one line per genre. 
-# The lines for genres that are not in the current filter are shown in light gray, and the lines for genres that are in the current filter are shown in their assigned color. 
-# The last year is shaded to indicate that it is a partial year (Jan-Mar only). 
-# The y-axis range is adjusted based on the data, and direct labels are added at the end of each line to show the genre and value.
-def trend_fig(ctrl, active, rev, metric):
+
+
+# Main chart (mode "time"): selected metric by release year, one line per genre.
+# Filtered-out genres stay as light gray context lines; the last year is shaded as partial.
+def trend_fig(ctrl, active, rev, metric, small=False):
     label, _, fmt = METRICS[metric]
     fig = go.Figure()
-    # Focus + context: filtered-out genres stay as light gray lines
     for g in GENRES:
         if (ctrl & (df["Genre"] == g)).sum() != (active & (df["Genre"] == g)).sum():
             y, _n = _line_points(ctrl, g, metric)
@@ -147,7 +152,7 @@ def trend_fig(ctrl, active, rev, metric):
             marker=dict(symbol=GENRE_SYMBOL[g], size=TREND_MARKER_SIZE, color=GENRE_COLOR[g],
                         line=dict(width=1, color="white")),
         ))
-    # Direct labels at line ends (replace the legend) - now with the value, so it isn't hover-only
+    # direct labels at line ends, with the value
     ends, all_y = [], []
     for g in GENRES:
         yv, _n = _line_points(active, g, metric)
@@ -162,7 +167,7 @@ def trend_fig(ctrl, active, rev, metric):
         for i in range(1, len(ends)):
             if abs(ends[i][1] - ends[i - 1][1]) <= 1 and ends[i][2] - ends[i - 1][2] < gap:
                 ends[i][2] = ends[i - 1][2] + gap
-        for g, xi, yv in ends:
+        for g, xi, yv in (ends if not small else []):
             true_v = float(_line_points(active, g, metric)[0].dropna().iloc[-1])
             fig.add_annotation(x=xi, y=yv, text=f"<b>{g}</b> {fmt(true_v)}", showarrow=False,
                                xanchor="left", xshift=10, font=dict(size=12, color=GENRE_COLOR[g]))
@@ -171,26 +176,26 @@ def trend_fig(ctrl, active, rev, metric):
         yrange = [0, hi + pad] if metric != "score" else [lo - pad, hi + pad]
     else:
         yrange = None
-    # Region shade: the last year is partial (Jan-Mar only), short label near the data
     fig.add_vrect(x0=len(BUCKETS) - 1.5, x1=len(BUCKETS) - 0.5, fillcolor="#000", opacity=0.06,
-                  line_width=0, layer="below", annotation_text="Jan\u2013Mar only",
-                  annotation_position="top left", annotation_font=dict(size=11, color="#595959"))
+                  line_width=0, layer="below", annotation_text=None if small else "Jan\u2013Mar only",
+                  annotation_position="bottom left", annotation_font=dict(size=11, color="#595959"))
     fig.update_layout(
-        font=FONT, margin=dict(l=60, r=150, t=8, b=56), height=560, paper_bgcolor="white",
+        font=FONT, margin=dict(l=44, r=14, t=8, b=34) if small else dict(l=56, r=130, t=50, b=50),
+        height=MINI_H if small else HERO_H, paper_bgcolor="white",
         plot_bgcolor="white", dragmode="select", clickmode="event+select", hovermode="closest",
         uirevision=rev,
-        xaxis=dict(title="Release year   (\u22642015 pooled;  * = partial year)",
+        xaxis=dict(title=None if small else "Release year   (\u22642015 pooled;  * = partial year)",
                    tickmode="array", tickvals=BUCKET_X, ticktext=BUCKETS,
                    range=[-0.5, len(BUCKETS) - 0.5], gridcolor="#eee", zeroline=False, fixedrange=True),
-        yaxis=dict(title=label, gridcolor="#eee", zeroline=False, range=yrange, fixedrange=True),
-        showlegend=False,
+        yaxis=dict(title=None if small else label, gridcolor="#eee", zeroline=False, range=yrange, fixedrange=True),
+        showlegend=not small, legend=LEGEND,
     )
     fig.update_traces(selected=dict(marker=dict(opacity=1)), unselected=dict(marker=dict(opacity=1)),
                       selector=dict(mode="lines+markers"))
     return fig
- 
-# The second chart is a scatter plot of the average price vs. average review score for each genre, with the size of the marker proportional to the number of games in that genre.
-def avg_fig(ctrl, active, rev):
+
+# Main chart (mode "avg"): average price vs. average review score per genre, marker area = number of games.
+def avg_fig(ctrl, active, rev, small=False):
     fig = go.Figure()
     stats = {}
     for g in GENRES:
@@ -228,45 +233,42 @@ def avg_fig(ctrl, active, rev):
         if yr[1] - yr[0] < 8:
             yr[1] = yr[0] + 8
     fig.update_layout(
-        font=FONT, margin=dict(l=60, r=15, t=8, b=48), height=560, paper_bgcolor="white",
+        font=FONT, margin=dict(l=48, r=12, t=8, b=40) if small else dict(l=56, r=15, t=50, b=48),
+        height=MINI_H if small else HERO_H, paper_bgcolor="white",
         plot_bgcolor="white", dragmode="select", clickmode="event+select", hovermode="closest",
         uirevision=rev,
         xaxis=dict(title="Average price (USD)", range=xr, gridcolor="#eee", zeroline=False, tickprefix="$"),
         yaxis=dict(title="Average positive reviews (%)", range=yr, gridcolor="#eee", zeroline=False),
-        showlegend=False,
+        showlegend=not small, legend=LEGEND,
     )
     fig.update_traces(selected=dict(marker=dict(opacity=1)), unselected=dict(marker=dict(opacity=0.35)))
     return fig
 
-# The scatter_fig function returns either the trend_fig or avg_fig based on the mode parameter. 
-# If mode is "time", it returns the trend_fig; otherwise, it returns the avg_fig.
-def scatter_fig(ctrl, active, rev, mode="time", metric="score"):
-    return trend_fig(ctrl, active, rev, metric) if mode == "time" else avg_fig(ctrl, active, rev)
+def scatter_fig(ctrl, active, rev, mode="time", metric="score", small=False):
+    return (trend_fig(ctrl, active, rev, metric, small) if mode == "time"
+            else avg_fig(ctrl, active, rev, small))
 
-# The genre_fig function creates a horizontal bar chart showing the number of games in each genre for the current filter (ctrl) and the highlighted games (active). 
-def genre_fig(ctrl, active, rev):
+def genre_fig(ctrl, active, rev, h=MINI_H):
     all_c = df[ctrl].groupby("Genre").size().reindex(genre_order).fillna(0)
     act_c = df[active].groupby("Genre").size().reindex(genre_order).fillna(0)
     fig = go.Figure()
     fig.add_bar(y=genre_order, x=all_c.values, orientation="h", marker_color=CONTEXT_GRAY,
                 name="In view", hovertemplate="%{y}: %{x} games in current filter<extra></extra>")
-    # Key values printed on the bars, not hover-only
     fig.add_bar(y=genre_order, x=act_c.values, orientation="h",
                 marker_color=[GENRE_COLOR[g] for g in genre_order], name="Highlighted",
                 text=[f"{int(v):,}" for v in act_c.values], textposition="outside", cliponaxis=False,
                 hovertemplate="%{y}: %{x} highlighted<extra></extra>")
     fig.update_layout(
-        barmode="overlay", font=FONT, height=290, margin=dict(l=90, r=40, t=6, b=40),
+        barmode="overlay", font=dict(FONT, size=12), height=h, margin=dict(l=82, r=40, t=4, b=40),
         paper_bgcolor="white", plot_bgcolor="white", showlegend=False, dragmode="select",
         clickmode="event+select", uirevision=rev, bargap=0.25,
         xaxis=dict(title="Number of games", gridcolor="#eee"),
-        yaxis=dict(categoryorder="array", categoryarray=genre_order),
+        yaxis=dict(categoryorder="array", categoryarray=genre_order, dtick=1, automargin=True),
     )
     fig.update_traces(selected=dict(marker=dict(opacity=1)), unselected=dict(marker=dict(opacity=1)))
     return fig
 
-# The year_fig function creates a bar chart showing the number of games released in each year for the current filter (ctrl) and the highlighted games (active).
-def year_fig(ctrl, active, rev):
+def year_fig(ctrl, active, rev, h=MINI_H):
     all_c = df[ctrl].groupby("Release_Year").size().reindex(years).fillna(0)
     act_c = df[active].groupby("Release_Year").size().reindex(years).fillna(0)
     fig = go.Figure()
@@ -275,7 +277,7 @@ def year_fig(ctrl, active, rev):
     fig.add_bar(x=years, y=act_c.values, marker_color=YEAR_COLOR, name="Highlighted",
                 hovertemplate="%{x}: %{y} highlighted<extra></extra>")
     fig.update_layout(
-        barmode="overlay", font=FONT, height=290, margin=dict(l=50, r=15, t=6, b=44),
+        barmode="overlay", font=dict(FONT, size=12), height=h, margin=dict(l=44, r=10, t=4, b=40),
         paper_bgcolor="white", plot_bgcolor="white", showlegend=False, dragmode="select",
         clickmode="event+select", uirevision=rev, bargap=0.15,
         xaxis=dict(title=f"Release year ({_last} = partial)", gridcolor="#eee",
@@ -284,8 +286,7 @@ def year_fig(ctrl, active, rev):
     )
     fig.update_traces(selected=dict(marker=dict(opacity=1)), unselected=dict(marker=dict(opacity=1)))
     return fig
- 
-# The _leaders function computes the leading and lagging genres for a given metric (either review score or price) across year buckets. 
+
 def _leaders(active, col):
     g = (df[active].groupby(["Year_Bucket", "Genre"])
          .agg(n=(col, "size"), v=(col, "mean")).reset_index())
@@ -301,7 +302,6 @@ def _leaders(active, col):
     lead, lag = pd.Series(tops).value_counts(), pd.Series(bots).value_counts()
     return lead.index[0], int(lead.iloc[0]), lag.index[0], int(lag.iloc[0]), m
 
-# The hero_insight function generates a summary insight based on the current filter (active) and the selected mode and metric.
 def hero_insight(mode, metric, active):
     d = df[active]
     if d.empty:
@@ -326,7 +326,6 @@ def hero_insight(mode, metric, active):
     if len(g) < 4:
         return "Price vs. review score: genre averages", ""
     r = float(np.corrcoef(g["p"], g["s"])[0, 1])
-    # Week 5: r only captures LINEAR association, and here it is computed from just a handful of points
     note = f" Correlation across the {len(g)} genre averages: r = {r:.2f} (linear only, few points)."
     if r <= -0.3:
         return "Cheaper genres tend to earn higher review scores", note
@@ -334,8 +333,6 @@ def hero_insight(mode, metric, active):
         return "Pricier genres tend to earn higher review scores", note
     return "Across genres, price and review score are only weakly related", note
 
-# The rq_answers function generates answers to the research questions based on the current filter (active). 
-# It computes correlations, mean scores, and changes within genres, and returns a list of HTML elements containing the answers.
 def rq_answers(active):
     d = df[active]
     if len(d) < 30:
@@ -376,7 +373,6 @@ def rq_answers(active):
         html.P("Data = current Steam top sellers, not every release: older games here are survivors, "
                "and recent counts reflect the list, not release volume. Correlations are descriptive.", className="sub")]
 
-# The genre_insight function generates an insight about the most common genre in the current filter (active) and its share of the total games in view. 
 def genre_insight(active):
     d = df[active]
     if d.empty:
@@ -384,15 +380,14 @@ def genre_insight(active):
     vc = d["Genre"].value_counts()
     return f"{vc.index[0]} makes up {vc.iloc[0] / len(d) * 100:.0f}% of the games in view"
 
-# The year_insight function generates an insight about the share of games in the current filter (active) that were released in the last two years. 
 def year_insight(active):
     d = df[active]
     if d.empty:
         return "No games in view"
     share = (d["Release_Year"] >= _last - 2).mean() * 100
     return f"{share:.0f}% of the games in view were released in {_last - 2} or later"
- 
- 
+
+
 # tabular alternative to every chart (screen readers, keyboard, print, "no hover-only info")
 def table_df(mode, metric, active):
     if mode == "time":
@@ -411,8 +406,6 @@ def table_df(mode, metric, active):
     return pd.DataFrame(rows, columns=["Genre", "Games", "Avg price (USD)", "Median price (USD)",
                                        "Avg positive reviews (%)", "Median positive reviews (%)"])
 
-# The html_table function generates an HTML table from a DataFrame, formatting the values based on the selected metric and mode. 
-# It also includes a caption that describes the content of the table. 
 def html_table(t, mode, metric):
     fmt = METRICS[metric][2]
     def cell(c, v):
@@ -428,73 +421,217 @@ def html_table(t, mode, metric):
                              for c in t.columns]) for _, r in t.iterrows()]),
     ], className="data-table")
 
-# The card function generates a card-like HTML structure with a title, subtitle, and optional child elements. 
 def card(title, subtitle, *children, cls="", title_id=None):
     return html.Div([html.Div([html.H3(title, id=title_id), html.P(subtitle, className="sub")], className="card-head"),
                      *children], className=f"card {cls}")
 
-# The kpi function generates a key performance indicator (KPI) display with a value and a label. 
+def expand_btn(k):
+    return html.Button("Expand", id=f"expand-{k}", n_clicks=0, className="btn small expand-btn",
+                       title="Make this the main chart")
+
 def kpi(id_, label):
     return html.Div([html.Span(id=id_, className="kpi-val"), html.Span(label, className="kpi-lab")], className="kpi")
- 
- 
+
+# genre pills carry the genre's marker glyph in its color, so they work as a legend too
+GENRE_OPTIONS = [{"label": html.Span([html.Span(GLYPH[GENRE_SYMBOL[g]], className="glyph",
+                                                style={"color": GENRE_COLOR[g]}), g]), "value": g}
+                 for g in GENRES]
+
+
 app = Dash(__name__, title="Steam Top Sellers Explorer")
 server = app.server
 
-# The layout of the Dash application is defined using HTML and Dash components. 
-# It includes a header, KPI displays, research question panel, filters, main chart area, side views for genre and year charts, and a data table section. 
-# The layout is structured to provide an interactive dashboard for exploring Steam top sellers based on genres, reviews, price, and release year. 
+# Layout CSS for the revised design (Fig. 1). It is injected after {%css%} so these rules win over
+# any older .header / .main / .side-views rules from an assets/ stylesheet.
+LAYOUT_CSS = """
+<style>
+/* ---------- base ---------- */
+body { margin: 0; padding: 12px 16px; background: #f4f5f7; color: #2b2b2b;
+       font-family: Inter, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 13px; }
+h1 { font-size: 20px; margin: 0; }
+h3 { font-size: 15px; margin: 0 0 2px; line-height: 1.25; }
+h4 { font-size: 13px; margin: 0 0 3px; }
+p  { margin: 0; }
+.sub { font-size: 12px; color: #595959; margin: 2px 0 6px; line-height: 1.35; }
+.muted { color: #595959; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* ---------- boxes (outlined cards) ---------- */
+.card { background: #fff; border: 1px solid #c3c9d2; border-radius: 8px; padding: 10px 14px;
+        box-sizing: border-box; min-width: 0; }
+.card-head { margin-bottom: 4px; }
+
+/* ---------- title row ---------- */
+.title-block { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 16px; margin-bottom: 10px; }
+.count { font-size: 13px; color: #595959; }
+.count .big { font-weight: 700; font-size: 15px; color: #2b2b2b; }
+
+/* ---------- Box 1: KPI strip + filter bar (compact, one row) ---------- */
+.topbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+          gap: 10px 24px; padding: 8px 14px; }
+.kpis { display: flex; gap: 8px; }
+.kpi { display: flex; flex-direction: column; justify-content: center; border: 1px solid #c3c9d2;
+       border-radius: 6px; background: #fafbfc; padding: 3px 12px; min-width: 96px; }
+.kpi-val { font-size: 17px; font-weight: 700; line-height: 1.15; }
+.kpi-lab { font-size: 11px; color: #595959; line-height: 1.2; }
+
+.filterbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; margin: 0; padding: 0; }
+.filter-group { display: flex; align-items: center; gap: 8px; }
+.filter-group > label { font-size: 12px; font-weight: 600; color: #444; white-space: nowrap; }
+
+/* genre pills: horizontal, each carries its marker glyph */
+.genre-toggle { display: flex; flex-wrap: wrap; gap: 5px; }
+.genre-toggle label.pill { display: inline-flex !important; align-items: center; gap: 4px;
+       border: 1px solid #c3c9d2; border-radius: 999px; padding: 2px 9px; font-size: 12px;
+       cursor: pointer; background: #fff; margin: 0; }
+.genre-toggle label.pill:hover { background: #f0f2f5; }
+.pill-input { margin: 0 4px 0 0; }
+.glyph { margin-right: 3px; }
+
+.checks { display: flex; gap: 10px; }
+.checks label { display: inline-flex !important; align-items: center; gap: 3px; font-size: 12px; margin: 0; }
+
+.btn { border: 1px solid #9aa3af; background: #fff; border-radius: 6px; padding: 5px 12px;
+       font-size: 12px; cursor: pointer; font-family: inherit; }
+.btn:hover { background: #f0f2f5; }
+.btn.small { padding: 3px 10px; }
+
+/* ---------- main area: left (~60%) beside research questions (~40%) ---------- */
+.main { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+        gap: 12px; align-items: start; margin-top: 12px; }
+.left-col { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.left-col > * { flex: 0 0 auto; }
+
+.mode-toggle { display: inline-block; }
+.mode-toggle label { display: inline-flex !important; align-items: center; gap: 4px;
+                     margin-right: 14px; font-size: 13px; }
+#metric-wrap { margin: 2px 0 4px; }
+.measure-label { font-size: 12px; font-weight: 600; margin-right: 4px; }
+
+/* two small linked charts, side by side, each in its own outlined box */
+.side-views { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.side-views .card { padding: 8px 10px; overflow: visible; }
+.side-views h3 { font-size: 13px; }
+
+/* research-question panel: full height, one outlined box per question */
+.rq { align-self: stretch; overflow-y: auto; }
+.rq-buttons { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 8px; }
+.rq-item { border: 1px solid #dde1e7; border-radius: 6px; background: #fafbfc;
+           padding: 8px 10px; margin: 0 0 8px; font-size: 13px; line-height: 1.4; }
+
+/* ---------- data table ---------- */
+.data-card { margin-top: 12px; }
+.data-card summary { cursor: pointer; font-weight: 600; font-size: 13px; }
+.table-wrap { overflow-x: auto; margin: 8px 0; }
+.data-table { border-collapse: collapse; font-size: 12px; }
+.data-table th, .data-table td { border: 1px solid #dde1e7; padding: 3px 8px; text-align: right; }
+.data-table th[scope="row"], .data-table th[scope="col"]:first-child { text-align: left; }
+.data-table caption { text-align: left; font-size: 12px; color: #595959; padding-bottom: 4px; }
+
+/* ---------- swappable panels: one hero, two thumbnails ---------- */
+.stage { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; align-items: start; }
+.panel.is-hero { grid-column: 1 / -1; order: 0; animation: promote .3s ease; }
+.panel.is-small { order: 1; padding: 8px 10px; overflow: visible; }
+.panel-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+.panel-head .card-head { min-width: 0; }
+.expand-btn { white-space: nowrap; flex: 0 0 auto; }
+.is-hero .expand-btn { display: none; }
+.is-small .hero-controls, .is-small .hero-sub { display: none; }
+.is-small h3 { font-size: 13px; }
+@keyframes promote { from { opacity: .35; transform: scale(.985); } to { opacity: 1; transform: scale(1); } }
+
+/* stack on narrow screens */
+@media (max-width: 1000px) {
+  .main { grid-template-columns: 1fr; }
+  .stage { grid-template-columns: 1fr; }
+}
+</style>
+"""
+
+app.index_string = (
+    "<!DOCTYPE html><html><head>{%metas%}<title>{%title%}</title>{%favicon%}{%css%}"
+    + LAYOUT_CSS +
+    "</head><body>{%app_entry%}<footer>{%config%}{%scripts%}{%renderer%}</footer></body></html>"
+)
+
+# Layout (Fig. 1): title row, then one box with KPI strip + filter bar, then the main chart (left)
+# beside the research-question panel (right), with the two small linked charts under the main chart.
 app.layout = html.Div([
-    html.Header([
-        html.Div([html.H1("Steam Top Sellers: how do genres compare on reviews, price and release year?")]),
-        html.Div(id="count", className="count"),
-    ], className="header"),
- 
-    # Week 5 (Z-pattern): headline numbers in the top row, main chart in the middle, detail below
-    html.Div([kpi("kpi-score", "avg positive reviews"), kpi("kpi-price", "avg price"),
-              kpi("kpi-sale", "currently discounted")], className="kpis"),
- 
-    html.Div([html.H3("Research questions, answered for the games in view"),
-              html.Div(id="rq-panel")], className="card rq"),
- 
+    dcc.Store(id="focus", data="scatter"),
+    # Title row (slim, outside the figure's boxes)
+    html.Div([html.H1("Steam Top Sellers: how do genres compare on reviews, price and release year?"),
+              html.Div(id="count", className="count")], className="title-block"),
+
+    # Box 1: KPI strip + filter bar (genre legend, sale status) in one container
     html.Div([
+        html.Div([kpi("kpi-score", "avg positive reviews"), kpi("kpi-price", "avg price"),
+                  kpi("kpi-sale", "currently discounted")], className="kpis"),
         html.Div([
-            html.H3("Filters"),
-            html.Label("Genres shown (click to toggle)"),
-            dcc.Checklist(id="genres", options=GENRES, value=GENRES, className="genre-toggle",
-                          labelClassName="pill", inputClassName="pill-input"),
-            html.Label("Sale status"),
-            dcc.Checklist(id="sale", value=["full", "sale"],
-                          options=[{"label": " Full price", "value": "full"},
-                                   {"label": " Discounted", "value": "sale"}], className="checks"),
-            html.Button("Reset all filters & selections", id="reset", n_clicks=0, className="btn"),
-        ], className="card sidebar"),
- 
+            html.Div([html.Label("Genres (click to toggle)"),
+                      dcc.Checklist(id="genres", options=GENRE_OPTIONS, value=GENRES,
+                                    className="genre-toggle",
+                                    labelClassName="pill", inputClassName="pill-input")],
+                     className="filter-group"),
+            html.Div([html.Label("Sale status"),
+                      dcc.Checklist(id="sale", value=["full", "sale"],
+                                    options=[{"label": " Full price", "value": "full"},
+                                             {"label": " Discounted", "value": "sale"}],
+                                    className="checks")], className="filter-group"),
+            html.Button("Reset filters & selections", id="reset", n_clicks=0, className="btn"),
+        ], className="filterbar"),
+    ], className="topbar card"),
+
+    html.Div([
+        # Left column: three linked views. The focused one is large ("hero"), the other two are
+        # thumbnails side by side below it. The Expand button on a thumbnail makes it the hero.
+        html.Div(html.Div([
+            html.Div([
+                html.Div([html.Div([html.H3(id="hero-title"), html.P(id="hero-sub", className="sub hero-sub")],
+                                   className="card-head"),
+                          expand_btn("scatter")], className="panel-head"),
+                html.Div([
+                    dcc.RadioItems(id="mode", value="time", inline=True, className="mode-toggle",
+                                   options=[{"label": "Trend over time", "value": "time"},
+                                            {"label": "Genre averages (price vs. score)", "value": "avg"}]),
+                    html.Div([html.Span("Measure: ", className="measure-label"),
+                              dcc.RadioItems(id="metric", value="score", inline=True,
+                                             className="mode-toggle", style={"display": "inline-block"},
+                                             options=[{"label": "Review score", "value": "score"},
+                                                      {"label": "Price", "value": "price"},
+                                                      {"label": "Share of games", "value": "share"}])],
+                             id="metric-wrap"),
+                ], className="hero-controls"),
+                html.Div(dcc.Graph(id="scatter", config=GRAPH_CONFIG, style={"height": f"{HERO_H}px"}),
+                         role="group", **{"aria-label": "Main chart", "aria-describedby": "sr-summary"}),
+                html.P(id="sr-summary", className="sr-only", **{"aria-live": "polite"}),
+            ], id="panel-scatter", className="card panel is-hero"),
+
+            html.Div([
+                html.Div([html.Div([html.H3(id="genre-title"),
+                                    html.P("Click bars to filter by genre.", className="sub")], className="card-head"),
+                          expand_btn("genre")], className="panel-head"),
+                dcc.Graph(id="genre", config=NO_BAR, style={"height": f"{MINI_H}px"}),
+            ], id="panel-genre", className="card panel is-small"),
+
+            html.Div([
+                html.Div([html.Div([html.H3(id="year-title"),
+                                    html.P("Click bars to filter by year.", className="sub")], className="card-head"),
+                          expand_btn("year")], className="panel-head"),
+                dcc.Graph(id="year", config=NO_BAR, style={"height": f"{MINI_H}px"}),
+            ], id="panel-year", className="card panel is-small"),
+        ], className="stage"), className="left-col"),
+
+        # Right column: research questions + live answers, full height
         html.Div([
-            html.Div([html.H3(id="hero-title"), html.P(id="hero-sub", className="sub")], className="card-head"),
-            dcc.RadioItems(id="mode", value="time", inline=True, className="mode-toggle",
-                           options=[{"label": "Trend over time (lines by genre)", "value": "time"},
-                                    {"label": "Genre averages (price vs. review score)", "value": "avg"}]),
-            html.Div([html.Span("Measure: ", className="measure-label"),
-                      dcc.RadioItems(id="metric", value="score", inline=True, className="mode-toggle",
-                                     style={"display": "inline-block"},
-                                     options=[{"label": "Avg review score", "value": "score"},
-                                              {"label": "Avg price", "value": "price"},
-                                              {"label": "Share of games (%)", "value": "share"}])],
-                     id="metric-wrap"),
-            html.Div(dcc.Graph(id="scatter", config=GRAPH_CONFIG), role="group",
-                     **{"aria-label": "Main chart", "aria-describedby": "sr-summary"}),
-            html.P(id="sr-summary", className="sr-only", **{"aria-live": "polite"}),
-        ], className="card hero"),
- 
-        html.Div([
-            card("Games by genre", "Click across bars to filter by genre.",
-                 dcc.Graph(id="genre", config=NO_BAR), title_id="genre-title"),
-            card("Games by release year", "Click across bars to filter by release year.",
-                 dcc.Graph(id="year", config=NO_BAR), title_id="year-title"),
-        ], className="side-views"),
+            html.H3("Research questions, answered for the games in view"),
+            html.Div([html.Button("Show RQ1 chart", id="show-rq1", n_clicks=0, className="btn small"),
+                      html.Button("Show RQ2 chart", id="show-rq2", n_clicks=0, className="btn small"),
+                      html.Button("Show RQ3 chart", id="show-rq3", n_clicks=0, className="btn small")],
+                     className="rq-buttons"),
+            html.Div(id="rq-panel"),
+        ], className="card rq"),
     ], className="main"),
- 
+
     html.Details([
         html.Summary("Data table for the main chart (accessible alternative, downloadable)"),
         html.Div(id="data-table-wrap", className="table-wrap"),
@@ -502,30 +639,32 @@ app.layout = html.Div([
         dcc.Download(id="dl"),
     ], className="card data-card"),
 ])
- 
+
 @app.callback(
     Output("scatter", "figure"), Output("genre", "figure"), Output("year", "figure"),
     Output("count", "children"), Output("hero-title", "children"), Output("hero-sub", "children"),
     Output("genre-title", "children"), Output("year-title", "children"),
     Output("kpi-score", "children"), Output("kpi-price", "children"), Output("kpi-sale", "children"),
     Output("sr-summary", "children"), Output("data-table-wrap", "children"), Output("rq-panel", "children"),
+    Output("scatter", "style"), Output("genre", "style"), Output("year", "style"),
     Input("scatter", "selectedData"), Input("genre", "selectedData"), Input("year", "selectedData"),
     Input("sale", "value"),
     Input("reset", "n_clicks"), Input("mode", "value"), Input("metric", "value"), Input("genres", "value"),
+    Input("focus", "data"),
 )
-def update(sc_sel, ge_sel, yr_sel, sale, n_reset, mode, metric, shown):
+def update(sc_sel, ge_sel, yr_sel, sale, n_reset, mode, metric, shown, focus):
     ctrl, active = compute_masks(sale, sc_sel, ge_sel, yr_sel, mode, shown)
     rev = f"r{n_reset}-{mode}-{metric}"
     n_act, n_ctrl = int(active.sum()), int(ctrl.sum())
     label = [html.Span(f"{n_act:,}", className="big"), f" of {TOTAL:,} games "]
     if n_ctrl != TOTAL:
-        label.append(html.Span(f"  ({n_ctrl:,} match found)", className="muted"))
+        label.append(html.Span(f"  ({n_ctrl:,} match filters)", className="muted"))
     title, note = hero_insight(mode, metric, active)
     if mode == "time":
-        sub = (f"{METRICS[metric][0]} by release year, one line per genre. Averages from fewer than "
+        sub = (f"{METRICS[metric][0]} by release year. Averages from fewer than "
                f"{MIN_N} games are hidden. Drag a box over points, or click one, to select.")
         if metric == "share":
-            sub += " Action is the majority, so untick it in \u201cGenres shown\u201d to compare the smaller genres."
+            sub += " Action is the majority: untick it in the genre filter to compare the smaller genres."
     else:
         sub = "One shape per genre at its average price and review score; size = number of games." + note
     d = df[active]
@@ -535,15 +674,43 @@ def update(sc_sel, ge_sel, yr_sel, sale, n_reset, mode, metric, shown):
     summary = f"{title}. {n_act:,} of {TOTAL:,} games in view. A data table with every value follows the charts."
     t = table_df(mode, metric, active)
     table = html_table(t, mode, metric) if len(t) else html.P("No data for the current filters.")
-    return (scatter_fig(ctrl, active, rev, mode, metric), genre_fig(ctrl, active, rev),
-            year_fig(ctrl, active, rev), label, title, sub,
+    hs = {k: (HERO_H if focus == k else MINI_H) for k in ("scatter", "genre", "year")}
+    return (scatter_fig(ctrl, active, rev, mode, metric, small=focus != "scatter"),
+            genre_fig(ctrl, active, rev, hs["genre"]),
+            year_fig(ctrl, active, rev, hs["year"]), label, title, sub,
             genre_insight(active), year_insight(active), k_score, k_price, k_sale, summary, table,
-            rq_answers(active))
- 
+            rq_answers(active),
+            {"height": f"{hs['scatter']}px"}, {"height": f"{hs['genre']}px"}, {"height": f"{hs['year']}px"})
+
 @app.callback(Output("metric-wrap", "style"), Input("mode", "value"))
 def toggle_metric(mode):
     return {} if mode == "time" else {"display": "none"}
- 
+
+# RQ buttons load their chart into the main slot; Expand buttons promote a thumbnail to the main slot
+@app.callback(
+    Output("mode", "value"), Output("metric", "value"), Output("focus", "data"),
+    Input("show-rq1", "n_clicks"), Input("show-rq2", "n_clicks"), Input("show-rq3", "n_clicks"),
+    Input("expand-scatter", "n_clicks"), Input("expand-genre", "n_clicks"), Input("expand-year", "n_clicks"),
+    prevent_initial_call=True,
+)
+def switch_view(*_):
+    t = ctx.triggered_id
+    if t == "show-rq1":
+        return "time", "score", "scatter"
+    if t == "show-rq2":
+        return "time", "share", "scatter"
+    if t == "show-rq3":
+        return "avg", "score", "scatter"
+    return no_update, no_update, t.replace("expand-", "")
+
+# the focused panel gets the hero class, the other two become thumbnails
+@app.callback(
+    Output("panel-scatter", "className"), Output("panel-genre", "className"), Output("panel-year", "className"),
+    Input("focus", "data"),
+)
+def set_panels(focus):
+    return tuple("card panel " + ("is-hero" if focus == k else "is-small") for k in ("scatter", "genre", "year"))
+
 @app.callback(
     Output("scatter", "selectedData"), Output("genre", "selectedData"), Output("year", "selectedData"),
     Output("sale", "value"), Output("genres", "value"),
@@ -553,7 +720,7 @@ def reset(_, __):
     if ctx.triggered_id == "mode":
         return None, no_update, no_update, no_update, no_update
     return None, None, None, ["full", "sale"], GENRES
- 
+
 @app.callback(
     Output("dl", "data"), Input("dl-btn", "n_clicks"),
     State("scatter", "selectedData"), State("genre", "selectedData"), State("year", "selectedData"),
@@ -564,7 +731,6 @@ def reset(_, __):
 def download(_, sc_sel, ge_sel, yr_sel, sale, mode, metric, shown):
     _, active = compute_masks(sale, sc_sel, ge_sel, yr_sel, mode, shown)
     return dcc.send_data_frame(table_df(mode, metric, active).to_csv, "steam_view.csv", index=False)
- 
+
 if __name__ == "__main__":
     app.run(debug=False, port=8050)
- 
